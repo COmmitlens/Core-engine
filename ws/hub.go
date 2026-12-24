@@ -39,6 +39,9 @@ type Client struct {
 	Send           chan []byte
 	UserID         int64
 	ConversationID int64
+
+	// closed records that Send has been closed. Only the hub goroutine touches it.
+	closed bool
 }
 
 const (
@@ -148,6 +151,11 @@ func (h *Hub) run() {
 	for {
 		select {
 		case c := <-h.Register:
+			// Register and Unregister are separate channels, so a client that
+			// disconnects immediately can be unregistered first.
+			if c.closed {
+				continue
+			}
 			h.mu.Lock()
 			if h.rooms[c.ConversationID] == nil {
 				h.rooms[c.ConversationID] = make(map[*Client]struct{})
@@ -158,29 +166,38 @@ func (h *Hub) run() {
 
 		case c := <-h.Unregister:
 			h.mu.Lock()
-			if room, ok := h.rooms[c.ConversationID]; ok {
-				delete(room, c)
-				if len(room) == 0 {
-					delete(h.rooms, c.ConversationID)
-				}
-			}
-			close(c.Send)
+			h.remove(c)
 			h.mu.Unlock()
 			log.Printf("[ws] client unregistered uid=%d conv=%d", c.UserID, c.ConversationID)
 
 		case bm := <-h.broadcast:
-			h.mu.RLock()
+			h.mu.Lock()
 			for c := range h.rooms[bm.ConversationID] {
 				select {
 				case c.Send <- bm.Payload:
 				default:
 					// slow client — drop and close
-					close(c.Send)
-					delete(h.rooms[bm.ConversationID], c)
+					h.remove(c)
 				}
 			}
-			h.mu.RUnlock()
+			h.mu.Unlock()
 		}
+	}
+}
+
+// remove drops a client from its room and closes Send exactly once. A slow client
+// is removed twice: when it is evicted, and again when its ReadPump exits.
+// The caller must be the hub goroutine and hold h.mu.
+func (h *Hub) remove(c *Client) {
+	if room, ok := h.rooms[c.ConversationID]; ok {
+		delete(room, c)
+		if len(room) == 0 {
+			delete(h.rooms, c.ConversationID)
+		}
+	}
+	if !c.closed {
+		c.closed = true
+		close(c.Send)
 	}
 }
 
