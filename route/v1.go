@@ -56,7 +56,6 @@ func v1Routes(g *echo.Group, h AppModel, rdb *redis.Client) {
 	connectorg.GET("/get", h.ConnectOrg.RedirectToOrgAuth, middleware.JWTVerify())
 	connectorg.GET("/github/setup", h.ConnectOrg.HandleOrgCallback)
 	connectorg.POST("/github/webhook", h.ConnectOrg.HandleWebhook)
-	connectorg.POST("/generate_installation_token", h.ConnectOrg.GenerateInstallationToken, middleware.JWTVerify())
 	// connectorg.GET("/get_repo", h.ConnectOrg.FetchInstallationRepositories, middleware.JWTVerify())
 
 	githubRepo := g.Group("/github-repository", middleware.JWTVerify())
