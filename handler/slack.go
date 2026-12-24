@@ -10,9 +10,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/labstack/echo"
@@ -31,7 +31,11 @@ func (h *SlackHandler) HandleEvent(c echo.Context) error {
 	}
 
 	// Verify the request genuinely came from Slack
-	if !verifySlackSignature(c.Request().Header, body) {
+	signingSecret := config.GetConfig().SlackSigningSecret
+	if signingSecret == "" {
+		log.Println("[slack] rejecting event: SLACK_APP_SIGNING_SECRET is not configured")
+	}
+	if !verifySlackSignature(c.Request().Header, body, signingSecret, time.Now()) {
 		return c.JSON(http.StatusUnauthorized, nil)
 	}
 
@@ -142,30 +146,31 @@ func (h *SlackHandler) Status(c echo.Context) error {
 	})
 }
 
+// slackMaxClockSkew bounds how far a request timestamp may be from now, which
+// limits replay of captured requests.
+const slackMaxClockSkew = 5 * time.Minute
+
 // verifySlackSignature validates that the request was signed by Slack.
-// Without this, anyone could POST fake events to your endpoint.
-func verifySlackSignature(headers http.Header, body []byte) bool {
-	cfg := config.GetConfig()
-	signingSecret := cfg.SlackSigningSecret
+// It fails closed: a missing secret or malformed timestamp rejects the request.
+func verifySlackSignature(headers http.Header, body []byte, signingSecret string, now time.Time) bool {
 	if signingSecret == "" {
-		// Skip verification in local dev if secret not set yet
-		return true
-	}
-
-	timestamp := headers.Get("X-Slack-Request-Timestamp")
-	slackSig := headers.Get("X-Slack-Signature")
-
-	// Reject requests older than 5 minutes (replay attack protection)
-	ts, err := strconv.ParseInt(timestamp, 10, 64)
-	if err == nil && time.Now().Unix()-ts > 300 {
 		return false
 	}
 
-	baseString := fmt.Sprintf("v0:%s:%s", timestamp, string(body))
+	timestamp := headers.Get("X-Slack-Request-Timestamp")
+	ts, err := strconv.ParseInt(timestamp, 10, 64)
+	if err != nil {
+		return false
+	}
+	skew := now.Sub(time.Unix(ts, 0))
+	if skew > slackMaxClockSkew || skew < -slackMaxClockSkew {
+		return false
+	}
+
 	mac := hmac.New(sha256.New, []byte(signingSecret))
-	mac.Write([]byte(baseString))
+	fmt.Fprintf(mac, "v0:%s:", timestamp)
+	mac.Write(body)
 	expected := "v0=" + hex.EncodeToString(mac.Sum(nil))
 
-	return hmac.Equal([]byte(expected), []byte(slackSig)) ||
-		strings.HasPrefix(slackSig, "v0=") // fallback for local dev
+	return hmac.Equal([]byte(expected), []byte(headers.Get("X-Slack-Signature")))
 }
