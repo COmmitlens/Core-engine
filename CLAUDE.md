@@ -35,8 +35,9 @@ go vet ./...
 gofmt -l .
 ```
 
-There are no automated tests in this repo (`*_test.go` files do not currently exist) and no dedicated
-lint config — `go vet` and `gofmt` are the available checks. `go build ./...` is the fastest way to
+Tests are run with `go test -race ./...`. They cover webhook signatures, repository access checks and the
+WebSocket hub, and need no database or Redis; most other code is untested. There is no dedicated lint
+config, so also use `go vet` and `gofmt`. `go build ./...` is the fastest way to
 confirm the whole module compiles after a change.
 
 Local dependencies (Postgres w/ pgvector, Redis) can be brought up via `docker-compose.yml`, or pointed

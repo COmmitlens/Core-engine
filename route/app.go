@@ -135,12 +135,15 @@ func App() AppModel {
 		GitHubCommitsDomain:       gitHubCommitsDomain,
 		GitHubCommitFilesDomain:   gitHubCommitFilesDomain,
 		CommitFileEmbeddingDomain: commitFileEmbeddingDomain,
+		GitHubInstallationsDomain: gitHubInstallationsDomain,
+		ManageWorkspaceDomain:     manageWorkspaceDomain,
 		QueueClient:               queueClient,
 		AiDomain:                  aiDomain,
 	}
 	slackService := service.SlackService{
 		SlackDomain:             slackDomain,
 		AiDomain:                aiDomain,
+		ManageWorkspaceDomain:   manageWorkspaceDomain,
 		GitHubRepositoryService: &gitHubRepositoryService,
 	}
 

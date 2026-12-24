@@ -3,6 +3,8 @@ package handler
 import (
 	"core/models"
 	"core/service"
+	"core/utils"
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -11,6 +13,13 @@ import (
 
 type GitHubRepositoryHandler struct {
 	GitHubRepositoryService service.GitHubRepositoryService
+}
+
+func repositoryError(c echo.Context, err error) error {
+	if errors.Is(err, utils.ErrAccessDenied) {
+		return c.JSON(http.StatusForbidden, echo.Map{"error": err.Error()})
+	}
+	return c.JSON(http.StatusInternalServerError, echo.Map{"error": err.Error()})
 }
 
 func (githubRepositoryHandler *GitHubRepositoryHandler) GetRepositoryActivity(c echo.Context) error {
@@ -27,9 +36,9 @@ func (githubRepositoryHandler *GitHubRepositoryHandler) GetRepositoryActivity(c 
 	if err != nil {
 		return c.JSON(http.StatusBadRequest, echo.Map{"error": "invalid days parameter"})
 	}
-	activity, err := githubRepositoryHandler.GitHubRepositoryService.GetRepositoryActivity(repoIDInt, daysInt)
+	activity, err := githubRepositoryHandler.GitHubRepositoryService.GetRepositoryActivity(c.Get("id").(int64), repoIDInt, daysInt)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, echo.Map{"error": err.Error()})
+		return repositoryError(c, err)
 	}
 	return c.JSON(http.StatusOK, activity)
 }
@@ -45,9 +54,9 @@ func (githubRepositoryHandler *GitHubRepositoryHandler) GetCommitDetails(c echo.
 	if err != nil {
 		return c.JSON(http.StatusBadRequest, echo.Map{"error": "invalid repository id"})
 	}
-	commitDetails, err := githubRepositoryHandler.GitHubRepositoryService.GetCommitDetails(repoIDInt, commitSHA)
+	commitDetails, err := githubRepositoryHandler.GitHubRepositoryService.GetCommitDetails(c.Get("id").(int64), repoIDInt, commitSHA)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, echo.Map{"error": err.Error()})
+		return repositoryError(c, err)
 	}
 	return c.JSON(http.StatusOK, commitDetails)
 }
@@ -57,9 +66,9 @@ func (githubRepositoryHandler *GitHubRepositoryHandler) GetRelatedCommitFiles(c 
 	if commitFileID == "" {
 		return c.JSON(http.StatusBadRequest, echo.Map{"error": "invalid commit file id"})
 	}
-	relatedFiles, err := githubRepositoryHandler.GitHubRepositoryService.GetRelatedCommitFiles(commitFileID)
+	relatedFiles, err := githubRepositoryHandler.GitHubRepositoryService.GetRelatedCommitFiles(c.Get("id").(int64), commitFileID)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, echo.Map{"error": err.Error()})
+		return repositoryError(c, err)
 	}
 	return c.JSON(http.StatusOK, relatedFiles)
 }
@@ -75,9 +84,9 @@ func (githubRepositoryHandler *GitHubRepositoryHandler) ExplainCommitFileChange(
 		return c.JSON(400, models.BasicResp{Message: err.Error()})
 	}
 	param.CommitFileID = commitFileID
-	explainedAnswer, err := githubRepositoryHandler.GitHubRepositoryService.ExplainCommitFileChange(param)
+	explainedAnswer, err := githubRepositoryHandler.GitHubRepositoryService.ExplainCommitFileChange(c.Get("id").(int64), param)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, echo.Map{"error": err.Error()})
+		return repositoryError(c, err)
 	}
 	return c.JSON(http.StatusOK, explainedAnswer)
 }
@@ -98,9 +107,9 @@ func (githubRepositoryHandler *GitHubRepositoryHandler) QueryToWorkspace(c echo.
 		return c.JSON(http.StatusBadRequest, echo.Map{"error": "query is required"})
 	}
 
-	response, err := githubRepositoryHandler.GitHubRepositoryService.QueryToWorkspace(param, workspaceIDInt)
+	response, err := githubRepositoryHandler.GitHubRepositoryService.QueryToWorkspace(c.Get("id").(int64), param, workspaceIDInt)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, echo.Map{"error": err.Error()})
+		return repositoryError(c, err)
 	}
 
 	return c.JSON(http.StatusOK, response)
@@ -122,9 +131,9 @@ func (githubRepositoryHandler *GitHubRepositoryHandler) QueryWorkspace(c echo.Co
 		return c.JSON(http.StatusBadRequest, echo.Map{"error": "query is required"})
 	}
 
-	response, err := githubRepositoryHandler.GitHubRepositoryService.QueryWorkspace(param, workspaceIDInt)
+	response, err := githubRepositoryHandler.GitHubRepositoryService.QueryWorkspace(c.Get("id").(int64), param, workspaceIDInt)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, echo.Map{"error": err.Error()})
+		return repositoryError(c, err)
 	}
 
 	return c.JSON(http.StatusOK, response)
@@ -147,9 +156,9 @@ func (githubRepositoryHandler *GitHubRepositoryHandler) SearchCommitsByKeyword(c
 			limit = l
 		}
 	}
-	results, err := githubRepositoryHandler.GitHubRepositoryService.SearchCommitsByKeyword(workspaceIDInt, keyword, limit)
+	results, err := githubRepositoryHandler.GitHubRepositoryService.SearchCommitsByKeyword(c.Get("id").(int64), workspaceIDInt, keyword, limit)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, echo.Map{"error": err.Error()})
+		return repositoryError(c, err)
 	}
 	return c.JSON(http.StatusOK, results)
 }
@@ -164,9 +173,9 @@ func (githubRepositoryHandler *GitHubRepositoryHandler) GetCommitFileHistory(c e
 	if filename == "" {
 		return c.JSON(http.StatusBadRequest, echo.Map{"error": "filename query param is required"})
 	}
-	history, err := githubRepositoryHandler.GitHubRepositoryService.GetCommitFileHistory(repoIDInt, filename)
+	history, err := githubRepositoryHandler.GitHubRepositoryService.GetCommitFileHistory(c.Get("id").(int64), repoIDInt, filename)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, echo.Map{"error": err.Error()})
+		return repositoryError(c, err)
 	}
 	return c.JSON(http.StatusOK, history)
 }

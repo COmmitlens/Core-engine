@@ -11,9 +11,13 @@
 package ws
 
 import (
+	"core/config"
 	"encoding/json"
 	"log"
 	"net/http"
+	"net/url"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,8 +30,19 @@ var Upgrader = websocket.Upgrader{
 	HandshakeTimeout: 10 * time.Second,
 	ReadBufferSize:   1024,
 	WriteBufferSize:  1024,
-	// Allow all origins; tighten this in production via config / env.
-	CheckOrigin: func(r *http.Request) bool { return true },
+	CheckOrigin:      checkOrigin,
+}
+
+// checkOrigin stops other websites from opening a socket with the user's cookies,
+// which browsers attach and CORS does not cover. Requests without an Origin header
+// do not come from a browser page.
+func checkOrigin(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" || slices.Contains(config.AllowedOrigins, origin) {
+		return true
+	}
+	u, err := url.Parse(origin)
+	return err == nil && strings.EqualFold(u.Host, r.Host)
 }
 
 // ─── Client ───────────────────────────────────────────────────────────────────
@@ -39,6 +54,9 @@ type Client struct {
 	Send           chan []byte
 	UserID         int64
 	ConversationID int64
+
+	// closed records that Send has been closed. Only the hub goroutine touches it.
+	closed bool
 }
 
 const (
@@ -148,6 +166,11 @@ func (h *Hub) run() {
 	for {
 		select {
 		case c := <-h.Register:
+			// Register and Unregister are separate channels, so a client that
+			// disconnects immediately can be unregistered first.
+			if c.closed {
+				continue
+			}
 			h.mu.Lock()
 			if h.rooms[c.ConversationID] == nil {
 				h.rooms[c.ConversationID] = make(map[*Client]struct{})
@@ -158,29 +181,38 @@ func (h *Hub) run() {
 
 		case c := <-h.Unregister:
 			h.mu.Lock()
-			if room, ok := h.rooms[c.ConversationID]; ok {
-				delete(room, c)
-				if len(room) == 0 {
-					delete(h.rooms, c.ConversationID)
-				}
-			}
-			close(c.Send)
+			h.remove(c)
 			h.mu.Unlock()
 			log.Printf("[ws] client unregistered uid=%d conv=%d", c.UserID, c.ConversationID)
 
 		case bm := <-h.broadcast:
-			h.mu.RLock()
+			h.mu.Lock()
 			for c := range h.rooms[bm.ConversationID] {
 				select {
 				case c.Send <- bm.Payload:
 				default:
 					// slow client — drop and close
-					close(c.Send)
-					delete(h.rooms[bm.ConversationID], c)
+					h.remove(c)
 				}
 			}
-			h.mu.RUnlock()
+			h.mu.Unlock()
 		}
+	}
+}
+
+// remove drops a client from its room and closes Send exactly once. A slow client
+// is removed twice: when it is evicted, and again when its ReadPump exits.
+// The caller must be the hub goroutine and hold h.mu.
+func (h *Hub) remove(c *Client) {
+	if room, ok := h.rooms[c.ConversationID]; ok {
+		delete(room, c)
+		if len(room) == 0 {
+			delete(h.rooms, c.ConversationID)
+		}
+	}
+	if !c.closed {
+		c.closed = true
+		close(c.Send)
 	}
 }
 

@@ -57,6 +57,8 @@ func (g *GitHubCommitFilesDomainCtx) GetCommitFilesDetailsByCommitId(param model
 	return commitFileDetails, nil
 }
 
+// GetCommitFileHistory takes the internal repository ID. It filters through the
+// commit because git_hub_commit_files.github_repo_id is not populated on insert.
 func (g *GitHubCommitFilesDomainCtx) GetCommitFileHistory(repoID int64, filename string) ([]models.CommitFileHistory, error) {
 	db := config.DbManager()
 
@@ -74,7 +76,7 @@ func (g *GitHubCommitFilesDomainCtx) GetCommitFileHistory(repoID int64, filename
 			f.patch
 		FROM git_hub_commit_files f
 		JOIN git_hub_commits c ON c.id = f.github_commit_id
-		WHERE f.github_repo_id = ?
+		WHERE c.github_repository_id = ?
 		  AND f.filename = ?
 		ORDER BY c.committed_at DESC
 	`, repoID, filename).Scan(&rows).Error

@@ -3,8 +3,10 @@ package handler
 import (
 	"core/models"
 	"core/service"
+	"core/utils"
 	"core/ws"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -118,7 +120,7 @@ func (h *DMHandler) MarkRead(c echo.Context) error {
 
 // GET /dm/ws?conversation_id=1
 // Upgrades the connection to WebSocket for real-time messaging.
-// The caller must be a participant in the conversation (verified via JWT middleware).
+// The caller must be a participant in the conversation.
 //
 // Protocol:
 //
@@ -135,6 +137,15 @@ func (h *DMHandler) ServeWS(c echo.Context) error {
 	convID, err := strconv.ParseInt(c.QueryParam("conversation_id"), 10, 64)
 	if err != nil || convID == 0 {
 		return c.JSON(http.StatusBadRequest, models.BasicResp{Message: "conversation_id is required"})
+	}
+
+	// Must happen before the client joins the room: everyone in it gets the messages.
+	if err := h.DMService.AuthorizeConversation(convID, callerID); err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, utils.ErrAccessDenied) {
+			status = http.StatusForbidden
+		}
+		return c.JSON(status, models.BasicResp{Message: err.Error()})
 	}
 
 	conn, err := ws.Upgrader.Upgrade(c.Response(), c.Request(), nil)

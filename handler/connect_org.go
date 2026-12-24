@@ -132,7 +132,12 @@ func DecodeJwt(tokenString string) (jwt.MapClaims, error) {
 	return nil, errors.New("invalid token")
 }
 
+// verifyGitHubSignature fails closed: without a configured secret nothing can be
+// verified, so the request is rejected.
 func verifyGitHubSignature(body []byte, sigHeader, secret string) bool {
+	if secret == "" {
+		return false
+	}
 	if !strings.HasPrefix(sigHeader, "sha256=") {
 		return false
 	}
@@ -155,7 +160,10 @@ func (h *ConnectOrgHandler) HandleWebhook(c echo.Context) error {
 	// ✅ Verify GitHub webhook signature
 	sig := c.Request().Header.Get("X-Hub-Signature-256")
 	secret := config.GetConfig().GithubWebhookSecret
-	if secret != "" && !verifyGitHubSignature(bodyBytes, sig, secret) {
+	if secret == "" {
+		log.Println("❌ Rejecting webhook: githubwebhooksecret is not configured")
+	}
+	if !verifyGitHubSignature(bodyBytes, sig, secret) {
 		log.Println("❌ Invalid webhook signature")
 		return c.JSON(401, map[string]string{"error": "invalid signature"})
 	}

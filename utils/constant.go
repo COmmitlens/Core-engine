@@ -29,6 +29,7 @@ var (
 	UnexpectedSigning    = "unexpected signing method: %v"
 	EmptyAuth            = "authorization is empty"
 	ErrUserTokenNotExist = errors.New("user token is not exist")
+	ErrAccessDenied      = errors.New("access denied")
 	ErrWrongPerson       = "You are not allowed to access this!!!"
 )
 
