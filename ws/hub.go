@@ -11,9 +11,13 @@
 package ws
 
 import (
+	"core/config"
 	"encoding/json"
 	"log"
 	"net/http"
+	"net/url"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,8 +30,19 @@ var Upgrader = websocket.Upgrader{
 	HandshakeTimeout: 10 * time.Second,
 	ReadBufferSize:   1024,
 	WriteBufferSize:  1024,
-	// Allow all origins; tighten this in production via config / env.
-	CheckOrigin: func(r *http.Request) bool { return true },
+	CheckOrigin:      checkOrigin,
+}
+
+// checkOrigin stops other websites from opening a socket with the user's cookies,
+// which browsers attach and CORS does not cover. Requests without an Origin header
+// do not come from a browser page.
+func checkOrigin(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" || slices.Contains(config.AllowedOrigins, origin) {
+		return true
+	}
+	u, err := url.Parse(origin)
+	return err == nil && strings.EqualFold(u.Host, r.Host)
 }
 
 // ─── Client ───────────────────────────────────────────────────────────────────

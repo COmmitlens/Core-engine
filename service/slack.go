@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"core/config"
 	"core/domain"
 	"core/models"
 	"encoding/json"
@@ -9,17 +10,38 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"time"
 )
 
 type SlackService struct {
 	SlackDomain             domain.SlackDomain
 	AiDomain                domain.AiDomain
+	ManageWorkspaceDomain   domain.ManageWorkspaceDomain
 	GitHubRepositoryService *GitHubRepositoryService
 }
 
-// CompleteOAuth exchanges the OAuth code for a bot token and stores it
-// linked to the given CommitLens workspaceID.
-func (s *SlackService) CompleteOAuth(code string, workspaceID int64) error {
+// StartOAuth returns the signed OAuth state for linking a Slack team to the
+// workspace. Linking lets that team query the workspace's code, so the user must
+// be a member.
+func (s *SlackService) StartOAuth(userID, workspaceID int64) (string, error) {
+	if err := requireWorkspaceMember(s.ManageWorkspaceDomain, userID, workspaceID); err != nil {
+		return "", err
+	}
+	return newSlackState(config.GetConfig().JWTSecret, userID, workspaceID, time.Now())
+}
+
+// CompleteOAuth exchanges the OAuth code for a bot token and stores it linked to
+// the workspace recorded in the signed state.
+func (s *SlackService) CompleteOAuth(code, state string) error {
+	userID, workspaceID, err := parseSlackState(config.GetConfig().JWTSecret, state, time.Now())
+	if err != nil {
+		return err
+	}
+	// Membership may have changed since the installation was started.
+	if err := requireWorkspaceMember(s.ManageWorkspaceDomain, userID, workspaceID); err != nil {
+		return err
+	}
+
 	oauthResp, err := s.SlackDomain.ExchangeOAuthCode(code)
 	if err != nil {
 		return fmt.Errorf("oauth exchange failed: %w", err)
@@ -42,7 +64,10 @@ func (s *SlackService) CompleteOAuth(code string, workspaceID int64) error {
 }
 
 // GetStatusByWorkspace returns the Slack installation for a CommitLens workspace.
-func (s *SlackService) GetStatusByWorkspace(workspaceID int64) (models.SlackInstallation, error) {
+func (s *SlackService) GetStatusByWorkspace(userID, workspaceID int64) (models.SlackInstallation, error) {
+	if err := requireWorkspaceMember(s.ManageWorkspaceDomain, userID, workspaceID); err != nil {
+		return models.SlackInstallation{}, err
+	}
 	return s.SlackDomain.GetInstallationByWorkspaceID(workspaceID)
 }
 

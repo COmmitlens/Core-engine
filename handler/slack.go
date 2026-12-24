@@ -4,10 +4,12 @@ import (
 	"core/config"
 	"core/models"
 	"core/service"
+	"core/utils"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -75,46 +77,65 @@ func (h *SlackHandler) HandleEvent(c echo.Context) error {
 	return c.JSON(http.StatusOK, nil)
 }
 
-// GET /v1/slack/install?workspace_id=123
-// Redirects the user to Slack's OAuth authorization page.
-// workspace_id is passed as OAuth `state` so the callback knows which
-// CommitLens workspace to link the Slack team to.
-func (h *SlackHandler) Install(c echo.Context) error {
-	workspaceID := c.QueryParam("workspace_id")
-	if workspaceID == "" {
-		return c.JSON(http.StatusBadRequest, map[string]string{"error": "workspace_id is required"})
+// slackStateCookie ties the OAuth callback to the browser that started it.
+const slackStateCookie = "slack_oauth_state"
+
+func slackError(c echo.Context, err error) error {
+	status := http.StatusInternalServerError
+	if errors.Is(err, utils.ErrAccessDenied) {
+		status = http.StatusForbidden
 	}
+	return c.JSON(status, map[string]string{"error": err.Error()})
+}
+
+// GET /v1/slack/install?workspace_id=123
+// Redirects the user to Slack's OAuth authorization page. The signed OAuth `state`
+// tells the callback which CommitLens workspace to link the Slack team to.
+func (h *SlackHandler) Install(c echo.Context) error {
+	workspaceID, err := strconv.ParseInt(c.QueryParam("workspace_id"), 10, 64)
+	if err != nil {
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": "a valid workspace_id is required"})
+	}
+	state, err := h.SlackService.StartOAuth(c.Get("id").(int64), workspaceID)
+	if err != nil {
+		return slackError(c, err)
+	}
+	c.SetCookie(&http.Cookie{
+		Name:     slackStateCookie,
+		Value:    state,
+		HttpOnly: true,
+		Secure:   true,
+		Path:     "/",
+		MaxAge:   int(service.SlackStateTTL.Seconds()),
+		SameSite: http.SameSiteLaxMode,
+	})
 
 	cfg := config.GetConfig()
 	scopes := "channels:history,channels:read,chat:write,users:read,groups:history"
 	redirectURL := fmt.Sprintf(
 		"https://slack.com/oauth/v2/authorize?client_id=%s&scope=%s&redirect_uri=%s&state=%s",
-		cfg.SlackClientID, scopes, cfg.SlackRedirectURI, workspaceID,
+		cfg.SlackClientID, scopes, cfg.SlackRedirectURI, state,
 	)
 	return c.Redirect(http.StatusTemporaryRedirect, redirectURL)
 }
 
-// GET /v1/slack/oauth/callback?code=xxx&state=<workspace_id>
+// GET /v1/slack/oauth/callback?code=xxx&state=xxx
 // Slack redirects here after the user approves the app installation.
-// `state` carries the CommitLens workspace_id we set in Install.
+// `state` is the signed value we set in Install.
 func (h *SlackHandler) OAuthCallback(c echo.Context) error {
 	code := c.QueryParam("code")
 	if code == "" {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "missing code"})
 	}
-
-	// state = workspace_id passed through from Install
-	workspaceIDStr := c.QueryParam("state")
-	if workspaceIDStr == "" {
-		return c.JSON(http.StatusBadRequest, map[string]string{"error": "missing state (workspace_id)"})
+	state := c.QueryParam("state")
+	cookie, err := c.Cookie(slackStateCookie)
+	if err != nil || state == "" || cookie.Value != state {
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid or expired state, please connect Slack again"})
 	}
-	workspaceID, err := strconv.ParseInt(workspaceIDStr, 10, 64)
-	if err != nil {
-		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid workspace_id in state"})
-	}
+	c.SetCookie(&http.Cookie{Name: slackStateCookie, Value: "", MaxAge: -1, Path: "/"})
 
-	if err := h.SlackService.CompleteOAuth(code, workspaceID); err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	if err := h.SlackService.CompleteOAuth(code, state); err != nil {
+		return slackError(c, err)
 	}
 
 	cfg := config.GetConfig()
@@ -133,7 +154,10 @@ func (h *SlackHandler) Status(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid workspace_id"})
 	}
 
-	install, err := h.SlackService.GetStatusByWorkspace(workspaceID)
+	install, err := h.SlackService.GetStatusByWorkspace(c.Get("id").(int64), workspaceID)
+	if errors.Is(err, utils.ErrAccessDenied) {
+		return slackError(c, err)
+	}
 	if err != nil {
 		// Not connected — return connected:false, not an error
 		return c.JSON(http.StatusOK, map[string]interface{}{"connected": false})

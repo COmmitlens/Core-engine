@@ -143,6 +143,7 @@ func App() AppModel {
 	slackService := service.SlackService{
 		SlackDomain:             slackDomain,
 		AiDomain:                aiDomain,
+		ManageWorkspaceDomain:   manageWorkspaceDomain,
 		GitHubRepositoryService: &gitHubRepositoryService,
 	}
 

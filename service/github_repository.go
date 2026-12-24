@@ -28,27 +28,8 @@ type GitHubRepositoryService struct {
 	AiDomain                  domain.AiDomain
 }
 
-// authorizeWorkspace checks that the user is an accepted member of the workspace.
-// Unknown workspaces also return utils.ErrAccessDenied, so callers cannot probe
-// which IDs exist.
 func (g *GitHubRepositoryService) authorizeWorkspace(userID, workspaceID int64) error {
-	if userID == 0 || workspaceID == 0 {
-		return utils.ErrAccessDenied
-	}
-	member, err := g.ManageWorkspaceDomain.GetByWorkspaceIdAndUser(models.ManageWorkspace{
-		WorkspaceID:  workspaceID,
-		JoinedUserID: userID,
-	})
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return utils.ErrAccessDenied
-	}
-	if err != nil {
-		return fmt.Errorf("failed to check workspace membership: %w", err)
-	}
-	if !member.IsAccepted {
-		return utils.ErrAccessDenied
-	}
-	return nil
+	return requireWorkspaceMember(g.ManageWorkspaceDomain, userID, workspaceID)
 }
 
 func (g *GitHubRepositoryService) authorizeRepo(userID, repoID int64) error {

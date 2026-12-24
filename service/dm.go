@@ -3,9 +3,12 @@ package service
 import (
 	"core/domain"
 	"core/models"
+	"core/utils"
 	"core/ws"
 	"errors"
 	"fmt"
+
+	"gorm.io/gorm"
 )
 
 // DMService orchestrates DM business logic and real-time delivery via the hub.
@@ -104,6 +107,21 @@ func (s *DMService) enrichConversation(conv models.DMConversation, callerID int6
 }
 
 // ─── Messages ─────────────────────────────────────────────────────────────────
+
+// AuthorizeConversation checks that the user is a participant in the conversation.
+func (s *DMService) AuthorizeConversation(conversationID, userID int64) error {
+	conv, err := s.DMDomain.GetConversationByID(conversationID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return utils.ErrAccessDenied
+	}
+	if err != nil {
+		return fmt.Errorf("failed to load conversation: %w", err)
+	}
+	if conv.Participant1ID != userID && conv.Participant2ID != userID {
+		return utils.ErrAccessDenied
+	}
+	return nil
+}
 
 // SendMessage persists a message then broadcasts it via WebSocket to the
 // conversation room so the other participant receives it in real-time.
