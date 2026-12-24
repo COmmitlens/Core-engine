@@ -135,6 +135,8 @@ func App() AppModel {
 		GitHubCommitsDomain:       gitHubCommitsDomain,
 		GitHubCommitFilesDomain:   gitHubCommitFilesDomain,
 		CommitFileEmbeddingDomain: commitFileEmbeddingDomain,
+		GitHubInstallationsDomain: gitHubInstallationsDomain,
+		ManageWorkspaceDomain:     manageWorkspaceDomain,
 		QueueClient:               queueClient,
 		AiDomain:                  aiDomain,
 	}

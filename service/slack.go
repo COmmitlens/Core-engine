@@ -67,7 +67,7 @@ func (s *SlackService) HandleMessage(event models.SlackMessageEvent) {
 	if s.GitHubRepositoryService == nil {
 		return
 	}
-	result, err := s.GitHubRepositoryService.QueryToWorkspace(
+	result, err := s.GitHubRepositoryService.queryWorkspaceAgent(
 		models.WorkspaceQueryRequest{Query: event.Text, Slack: event.Slack},
 		install.WorkspaceID,
 	)

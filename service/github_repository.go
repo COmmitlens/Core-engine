@@ -5,13 +5,16 @@ import (
 	"core/domain"
 	"core/models"
 	"core/queue"
+	"core/utils"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/pgvector/pgvector-go"
+	"gorm.io/gorm"
 )
 
 type GitHubRepositoryService struct {
@@ -19,8 +22,60 @@ type GitHubRepositoryService struct {
 	GitHubCommitsDomain       domain.GitHubCommitsDomain
 	GitHubCommitFilesDomain   domain.GitHubCommitFilesDomain
 	CommitFileEmbeddingDomain domain.CommitFileEmbeddingDomain
+	GitHubInstallationsDomain domain.GitHubInstallationsDomain
+	ManageWorkspaceDomain     domain.ManageWorkspaceDomain
 	QueueClient               *queue.Client
 	AiDomain                  domain.AiDomain
+}
+
+// authorizeWorkspace checks that the user is an accepted member of the workspace.
+// Unknown workspaces also return utils.ErrAccessDenied, so callers cannot probe
+// which IDs exist.
+func (g *GitHubRepositoryService) authorizeWorkspace(userID, workspaceID int64) error {
+	if userID == 0 || workspaceID == 0 {
+		return utils.ErrAccessDenied
+	}
+	member, err := g.ManageWorkspaceDomain.GetByWorkspaceIdAndUser(models.ManageWorkspace{
+		WorkspaceID:  workspaceID,
+		JoinedUserID: userID,
+	})
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return utils.ErrAccessDenied
+	}
+	if err != nil {
+		return fmt.Errorf("failed to check workspace membership: %w", err)
+	}
+	if !member.IsAccepted {
+		return utils.ErrAccessDenied
+	}
+	return nil
+}
+
+func (g *GitHubRepositoryService) authorizeRepo(userID, repoID int64) error {
+	workspaceID, err := g.GitHubInstallationsDomain.GetWorkspaceIdByRepoId(repoID)
+	if err != nil {
+		return fmt.Errorf("failed to resolve repository workspace: %w", err)
+	}
+	return g.authorizeWorkspace(userID, workspaceID)
+}
+
+func (g *GitHubRepositoryService) authorizeCommitFile(userID int64, commitFileID string) error {
+	id, err := strconv.ParseInt(commitFileID, 10, 64)
+	if err != nil {
+		return utils.ErrAccessDenied
+	}
+	file, err := g.GitHubCommitFilesDomain.GetGitHubCommitFilesByID(id)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return utils.ErrAccessDenied
+	}
+	if err != nil {
+		return fmt.Errorf("failed to load commit file: %w", err)
+	}
+	workspaceID, err := g.GitHubInstallationsDomain.GetWorkspaceIdByCommitId(file.GithubCommitID)
+	if err != nil {
+		return fmt.Errorf("failed to resolve commit workspace: %w", err)
+	}
+	return g.authorizeWorkspace(userID, workspaceID)
 }
 
 // BackfillEmbeddings queues embedding tasks for every commit file that has no
@@ -63,7 +118,10 @@ func (g *GitHubRepositoryService) BackfillEmbeddings() (int, error) {
 	return enqueued, nil
 }
 
-func (g *GitHubRepositoryService) GetRepositoryActivity(repoID, days int64) ([]models.CommitActivity, error) {
+func (g *GitHubRepositoryService) GetRepositoryActivity(userID, repoID, days int64) ([]models.CommitActivity, error) {
+	if err := g.authorizeRepo(userID, repoID); err != nil {
+		return nil, err
+	}
 	data, err := g.GitHubRepositoryDomain.GetRepositoryActivity(repoID, days)
 	if err != nil {
 		return nil, err
@@ -72,7 +130,10 @@ func (g *GitHubRepositoryService) GetRepositoryActivity(repoID, days int64) ([]m
 	return data, nil
 }
 
-func (g *GitHubRepositoryService) GetCommitDetails(repoID int64, commitSHA string) (models.CommitDetailsResponse, error) {
+func (g *GitHubRepositoryService) GetCommitDetails(userID, repoID int64, commitSHA string) (models.CommitDetailsResponse, error) {
+	if err := g.authorizeRepo(userID, repoID); err != nil {
+		return models.CommitDetailsResponse{}, err
+	}
 	data, err := g.GitHubCommitsDomain.GetCommitDetails(repoID, commitSHA)
 	if err != nil {
 		return models.CommitDetailsResponse{}, err
@@ -80,7 +141,10 @@ func (g *GitHubRepositoryService) GetCommitDetails(repoID int64, commitSHA strin
 	return data, nil
 }
 
-func (g *GitHubRepositoryService) GetRelatedCommitFiles(commitFileID string) ([]models.RelatedCommitFileResponse, error) {
+func (g *GitHubRepositoryService) GetRelatedCommitFiles(userID int64, commitFileID string) ([]models.RelatedCommitFileResponse, error) {
+	if err := g.authorizeCommitFile(userID, commitFileID); err != nil {
+		return nil, err
+	}
 	data, err := g.CommitFileEmbeddingDomain.GetRelatedCommitFiles(commitFileID)
 	if err != nil {
 		return nil, err
@@ -88,7 +152,10 @@ func (g *GitHubRepositoryService) GetRelatedCommitFiles(commitFileID string) ([]
 	return data, nil
 }
 
-func (g *GitHubRepositoryService) ExplainCommitFileChange(param models.ExplainCommitFileChangeRequest) (models.ExplainCommitFileChangeResponse, error) {
+func (g *GitHubRepositoryService) ExplainCommitFileChange(userID int64, param models.ExplainCommitFileChangeRequest) (models.ExplainCommitFileChangeResponse, error) {
+	if err := g.authorizeCommitFile(userID, param.CommitFileID); err != nil {
+		return models.ExplainCommitFileChangeResponse{}, err
+	}
 	data, err := g.CommitFileEmbeddingDomain.GetRelatedCommitFiles(param.CommitFileID)
 	if err != nil {
 		return models.ExplainCommitFileChangeResponse{}, err
@@ -199,7 +266,16 @@ func (g *GitHubRepositoryService) buildSystemPrompt() string {
 Be concise and technical.`
 }
 
-func (g *GitHubRepositoryService) QueryToWorkspace(param models.WorkspaceQueryRequest, workspaceID int64) (models.WorkspaceQueryResponse, error) {
+func (g *GitHubRepositoryService) QueryToWorkspace(userID int64, param models.WorkspaceQueryRequest, workspaceID int64) (models.WorkspaceQueryResponse, error) {
+	if err := g.authorizeWorkspace(userID, workspaceID); err != nil {
+		return models.WorkspaceQueryResponse{}, err
+	}
+	return g.queryWorkspaceAgent(param, workspaceID)
+}
+
+// queryWorkspaceAgent does no access check. Slack uses it directly because its
+// workspace comes from the stored installation, not from the caller.
+func (g *GitHubRepositoryService) queryWorkspaceAgent(param models.WorkspaceQueryRequest, workspaceID int64) (models.WorkspaceQueryResponse, error) {
 	data, err := g.AiDomain.QueryToWorkspace(param, workspaceID)
 	if err != nil {
 		return models.WorkspaceQueryResponse{}, fmt.Errorf("failed to query workspace: %w", err)
@@ -207,7 +283,10 @@ func (g *GitHubRepositoryService) QueryToWorkspace(param models.WorkspaceQueryRe
 	return data, nil
 }
 
-func (g *GitHubRepositoryService) QueryWorkspace(param models.WorkspaceQueryRequest, workspaceID int64) (models.WorkspaceQueryResponse, error) {
+func (g *GitHubRepositoryService) QueryWorkspace(userID int64, param models.WorkspaceQueryRequest, workspaceID int64) (models.WorkspaceQueryResponse, error) {
+	if err := g.authorizeWorkspace(userID, workspaceID); err != nil {
+		return models.WorkspaceQueryResponse{}, err
+	}
 	classified, err := g.AiDomain.ClassifyQueryIntent(param.Query)
 	if err != nil {
 		return models.WorkspaceQueryResponse{}, fmt.Errorf("failed to classify query intent: %w", err)
@@ -255,6 +334,10 @@ func (g *GitHubRepositoryService) QueryWorkspace(param models.WorkspaceQueryRequ
 				ActionItems: []string{},
 				Sources:     []models.WorkspaceQuerySource{},
 			}, nil
+		}
+		// repo_id comes from the request body, so it needs its own check.
+		if err := g.authorizeRepo(userID, param.RepoID); err != nil {
+			return models.WorkspaceQueryResponse{}, err
 		}
 		history, err := g.GitHubCommitFilesDomain.GetCommitFileHistory(param.RepoID, filename)
 		if err != nil {
@@ -637,11 +720,17 @@ Using the context above, provide a simple and direct answer to the user's questi
 		relatedCount, relatedFilesContext, question)
 }
 
-func (g *GitHubRepositoryService) GetCommitFileHistory(repoID int64, filename string) ([]models.CommitFileHistory, error) {
+func (g *GitHubRepositoryService) GetCommitFileHistory(userID, repoID int64, filename string) ([]models.CommitFileHistory, error) {
+	if err := g.authorizeRepo(userID, repoID); err != nil {
+		return nil, err
+	}
 	return g.GitHubCommitFilesDomain.GetCommitFileHistory(repoID, filename)
 }
 
-func (g *GitHubRepositoryService) SearchCommitsByKeyword(workspaceID int64, keyword string, limit int) ([]models.CommitKeywordSearchResult, error) {
+func (g *GitHubRepositoryService) SearchCommitsByKeyword(userID, workspaceID int64, keyword string, limit int) ([]models.CommitKeywordSearchResult, error) {
+	if err := g.authorizeWorkspace(userID, workspaceID); err != nil {
+		return nil, err
+	}
 	if keyword == "" {
 		return nil, fmt.Errorf("keyword is required")
 	}
