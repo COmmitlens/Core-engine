@@ -265,21 +265,3 @@ func (h *ConnectOrgHandler) HandleWebhook(c echo.Context) error {
 		return c.JSON(200, map[string]string{"status": "ignored"})
 	}
 }
-
-func (h *ConnectOrgHandler) GenerateInstallationToken(c echo.Context) error {
-	userId := c.Get("id").(int64)
-	param := models.GenerateInstallationTokenReq{}
-	param.UserID = userId
-	if err := c.Bind(&param); err != nil {
-		return c.JSON(400, models.BasicResp{Message: err.Error()})
-	}
-	token, err := h.ConnectOrgService.GenerateInstallationToken(param)
-	if err != nil {
-		return c.JSON(500, models.BasicResp{Message: err.Error()})
-	}
-	resp := models.BasicResp{
-		Message: "success",
-		Data:    map[string]string{"token": token},
-	}
-	return c.JSON(200, resp)
-}
